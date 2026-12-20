@@ -73,12 +73,14 @@ use mock::{macos_tls_close, macos_tls_open, macos_tls_read, macos_tls_write};
 #[cfg(all(test, target_os = "macos"))]
 #[tokio::test]
 async fn refused_tls_connection_fails_before_the_handshake_timeout() {
-    // Reserve a loopback port without listening on it.
+    // Obtain a free loopback port, then close it so macOS sends RST (ECONNREFUSED).
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
     let target = Endpoint {
         host: "127.0.0.1".into(),
-        port: socket.local_addr().unwrap().port(),
+        port,
         secure: true,
     };
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), connect(&target))
