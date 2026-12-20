@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    env:
+      ASSET: macos-link-universal-apple-darwin
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify release tag
+        if: github.event_name == 'push'
+        run: |
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          if [[ -z "$version" || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::タグ $GITHUB_REF_NAME と Cargo.toml のバージョン $version が一致しません"
+            exit 1
+          fi
+      - name: Install Rust
+        run: |
+          toolchain=$(awk -F '"' '/^channel = / {print $2; exit}' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt,clippy
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Check and test
+        run: |
+          plutil -lint launchd/local.macos-link.plist.example
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - name: Build and sign universal binary
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create target/aarch64-apple-darwin/release/macos-link \
+            target/x86_64-apple-darwin/release/macos-link -output "dist/$ASSET"
+          cd dist
+          codesign --force --sign - "$ASSET"
+          codesign --verify --verbose "$ASSET"
+          lipo -info "$ASSET"
+          "./$ASSET" --version
+          shasum -a 256 "$ASSET" > "$ASSET.sha256"
+      - name: Upload workflow_dispatch artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-link-universal-apple-darwin
+          path: |
+            dist/${{ env.ASSET }}
+            dist/${{ env.ASSET }}.sha256
+          retention-days: 7
+      - name: Publish GitHub release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/$ASSET" "dist/$ASSET.sha256" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
